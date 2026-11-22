@@ -8,7 +8,7 @@ lenses:
     applies_to: ['**/*.rs']
     gate: escalate
 fixes:
-  mode: suggest
+  mode: push
 ci:
   aws_region: eu-west-1
 
