@@ -1,0 +1,35 @@
+# A trial: shepherd on Bedrock over frozen changes. It posts nothing. Removed once the trial ends.
+name: bedrock-trial
+on:
+  workflow_dispatch:
+    inputs:
+      model: { type: string, required: true }
+      region: { type: string, default: eu-west-1 }
+      part: { type: choice, options: [probe, review, returns], default: probe }
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    environment: ai-review
+    timeout-minutes: 30
+    env:
+      MODEL: ${{ inputs.model }}
+      PART: ${{ inputs.part }}
+      AWS_REGION: ${{ inputs.region }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: |
+          set -o pipefail
+          T="$RUNNER_TEMP/t"; mkdir "$T" && tar xzf vendor/bedrock-trial.tgz -C "$T"
+          case "$PART" in
+            probe) curl -sS -m 60 "https://bedrock-runtime.$AWS_REGION.amazonaws.com/model/$MODEL/converse" -H "Authorization: Bearer $AWS_BEARER_TOKEN_BEDROCK" -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":[{"text":"Say ok"}]}],"inferenceConfig":{"maxTokens":40}}' | cut -c1-600 ;;
+            returns) bun "$T/package/dist/trial.js" "bedrock:$MODEL" 4 ;;
+            review)
+              git clone -q https://github.com/jagreehal/shepherd "$T/repo" && cd "$T/repo" && git checkout -q e59e0cff1b5a67c3e38349e1f5489c3a10ece3eb && git apply "$T/change.patch"
+              SHEPHERD_MODEL="bedrock:$MODEL" bun "$T/package/dist/shepherd.js" local review --base HEAD --timeout 1500 || true ;;
+          esac
+        env:
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
