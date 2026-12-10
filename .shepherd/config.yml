@@ -7,6 +7,12 @@ lenses:
     skill: .shepherd/lenses/rust
     applies_to: ['**/*.rs']
     gate: escalate
+  typo:
+    skill: .shepherd/lenses/typo
+    applies_to: ['src/typo/**']
+  long:
+    skill: .shepherd/lenses/long
+    applies_to: ['src/long/**']
 fixes:
   mode: suggest
 ci:
