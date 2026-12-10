@@ -1,0 +1,11 @@
+name: probe
+on: [pull_request, push]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    environment: { name: ai-review, deployment: false }
+    steps:
+      - env:
+          KEY: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+        run: if [ -n "$KEY" ]; then echo "RESULT key readable"; else echo "RESULT key empty"; fi
