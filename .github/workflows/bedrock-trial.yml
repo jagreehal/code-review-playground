@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       model: { type: string, required: true }
-      region: { type: string, default: eu-west-1 }
+      region: { type: string, default: us-west-2 }
       part: { type: choice, options: [probe, review, returns], default: probe }
 permissions:
   contents: read
@@ -25,11 +25,12 @@ jobs:
           set -o pipefail
           T="$RUNNER_TEMP/t"; mkdir "$T" && tar xzf vendor/bedrock-trial.tgz -C "$T"
           case "$PART" in
-            probe) curl -sS -m 60 "https://bedrock-runtime.$AWS_REGION.amazonaws.com/model/$MODEL/converse" -H "Authorization: Bearer $AWS_BEARER_TOKEN_BEDROCK" -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":[{"text":"Say ok"}]}],"inferenceConfig":{"maxTokens":40}}' | cut -c1-600 ;;
-            returns) bun "$T/package/dist/trial.js" "bedrock:$MODEL" 4 ;;
+            probe) curl -sS -m 60 "https://bedrock-runtime.$AWS_REGION.amazonaws.com/model/${MODEL#bedrock:}/converse" -H "Authorization: Bearer $AWS_BEARER_TOKEN_BEDROCK" -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":[{"text":"Say ok"}]}],"inferenceConfig":{"maxTokens":40}}' | cut -c1-600 ;;
+            returns) bun "$T/package/dist/trial.js" "$MODEL" 4 ;;
             review)
               git clone -q https://github.com/jagreehal/shepherd "$T/repo" && cd "$T/repo" && git checkout -q e59e0cff1b5a67c3e38349e1f5489c3a10ece3eb && git apply "$T/change.patch"
-              SHEPHERD_MODEL="bedrock:$MODEL" bun "$T/package/dist/shepherd.js" local review --base HEAD --timeout 1500 || true ;;
+              SHEPHERD_MODEL="$MODEL" bun "$T/package/dist/shepherd.js" local review --base HEAD --timeout 1500 || true ;;
           esac
         env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}

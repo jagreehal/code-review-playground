@@ -25,6 +25,7 @@ review:
   provider:
     region: "eu-west-1"
   pricing:
+    "deepseek-v4.1-flash": { inputPer1M: 0.1, outputPer1M: 0.4, as_of: "2026-12-10", source: "placeholder for a test" }
     "openai.gpt-oss-120b-1:0": { inputPer1M: 0.18, outputPer1M: 0.70, as_of: "2026-11-15", source: "AWS Bedrock on-demand, eu-west-1" }
 
   # Settings. Each is optional. SHEPHERD_MODEL overrides `model`; `shepherd gate config` shows every value in effect
