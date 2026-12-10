@@ -1,0 +1,33 @@
+# A trial of shepherd's fix step: it writes a patch as an artifact and pushes nothing. Removed once the trial ends.
+name: fix-trial
+run-name: "fix-trial #${{ inputs.pr }} ${{ inputs.model }}"
+on:
+  workflow_dispatch:
+    inputs:
+      pr: { type: number, required: true }
+      model: { type: string, required: true }
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: read
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    environment: ai-review
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: |
+          mkdir "$RUNNER_TEMP/pkg" && tar xzf vendor/shepherd-test.tgz -C "$RUNNER_TEMP/pkg"
+          bun "$RUNNER_TEMP/pkg/package/dist/shepherd.js" gate fix "$PR" -v --json "$RUNNER_TEMP/fix.json"
+        env:
+          PR: ${{ inputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+          SHEPHERD_BOT_LOGIN: github-actions[bot]
+          SHEPHERD_MODEL: ${{ inputs.model }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with: { name: fix, path: "${{ runner.temp }}/fix.json" }
