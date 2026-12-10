@@ -142,29 +142,47 @@ jobs:
           name: gate-evidence-${{ inputs.pr || github.event.issue.number }}
           path: ${{ runner.temp }}/gate.json
 
-  #status-app # Withdraws the App's own earlier check as a review starts: a retarget changes the diff without moving the head, and
-  #status-app # the review job never holds the App's key. Settle waits for it, so the result is always signed last.
-  #status-app pending:
-  #status-app   if: github.event_name == 'workflow_dispatch' && inputs.event != 'pull_request_review'
-  #status-app   runs-on: ubuntu-latest
-  #status-app   timeout-minutes: 5
-  #status-app   permissions:
-  #status-app     pull-requests: read
-  #status-app   steps:
-  #status-app     - id: app
-  #status-app       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-  #status-app       with:
-  #status-app         client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
-  #status-app         private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
-  #status-app         permission-statuses: write
-  #status-app     - name: Withdraw the App's earlier check
-  #status-app       env:
-  #status-app         GH_TOKEN: ${{ github.token }}
-  #status-app         STATUS_TOKEN: ${{ steps.app.outputs.token }}
-  #status-app         PR: ${{ inputs.pr }}
-  #status-app       run: |
-  #status-app         head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
-  #status-app         GH_TOKEN="$STATUS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/statuses/$head" -f context=shepherd -f state=pending -f description="shepherd is reviewing this head" >/dev/null
+  # Withdraws the App's own earlier check as a review starts: a cancelled review must not leave an old approval standing,
+  # and the review job never holds the App's key. Settle waits for it, so the result is always signed last.
+  pending:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.event != 'pull_request_review')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null
+          && (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/gate')))
+    runs-on: ubuntu-latest
+    environment: { name: ai-review, deployment: false } # its secrets hold the keys
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # The reviewer's own rule for a comment: anyone it would ignore withdraws nothing.
+      - id: head
+        name: Check who asked, and find the head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr || github.event.issue.number }}
+          WHO: ${{ github.event.comment.user.login }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+        run: |
+          case "$GITHUB_EVENT_NAME:$ASSOCIATION" in
+            workflow_dispatch:* | *:OWNER | *:MEMBER | *:COLLABORATOR) ;;
+            *) case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$WHO/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) ;; *) exit 0 ;; esac ;;
+          esac
+          echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)" >> "$GITHUB_OUTPUT"
+      - id: app
+        if: steps.head.outputs.sha != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-statuses: write
+      - name: Withdraw the App's earlier check
+        if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state=pending -f description="shepherd is reviewing this head" >/dev/null
 
   # Settles the check. After a review it resolves the threads the review settled; on a person's review it reads the PR
   # again. Either way it works from GitHub as it is now: the verdict on this head, the open threads of shepherd's or a
@@ -172,9 +190,10 @@ jobs:
   # this head and no thread is open; a refusal never does. Contents write lives here, apart from the model keys: no
   # checkout, no install, only the gh that ships on the runner, and the event's values reach it only as data.
   settle:
-    needs: review
+    needs: [review, pending]
     if: ${{ !cancelled() && (needs.review.outputs.head != '' || inputs.event == 'pull_request_review') }}
     runs-on: ubuntu-latest
+    environment: { name: ai-review, deployment: false } # its secrets hold the keys
     timeout-minutes: 5
     permissions:
       contents: write # GitHub requires it to resolve a review thread
@@ -189,17 +208,17 @@ jobs:
       STATE: ${{ needs.review.outputs.state }}
       DESCRIPTION: ${{ needs.review.outputs.description }}
     steps:
-      #status-app # A GitHub App signs the check, so a branch rule can refuse one set by any other workflow.
-      #status-app - id: app
-      #status-app   uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      #status-app   with:
-      #status-app     client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
-      #status-app     private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
-      #status-app     permission-statuses: write
+      # A GitHub App signs the check, so a branch rule can refuse one set by any other workflow.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-statuses: write
       - name: Resolve the settled threads and set the check
-        #status-app env:
-        #status-app   STATUS_TOKEN: ${{ steps.app.outputs.token }}
-        #status-app   SIGNER: ${{ steps.app.outputs.app-slug }}[bot]
+        env:
+          STATUS_TOKEN: ${{ steps.app.outputs.token }}
+          SIGNER: ${{ steps.app.outputs.app-slug }}[bot]
         run: |
           # Without the App, the job's own token sets the check.
           signer="${SIGNER:-github-actions[bot]}"
@@ -217,9 +236,12 @@ jobs:
           if [ -z "$VERDICT" ]; then
             # A person's review. One of shepherd's still running settles the head itself.
             checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" --jq '[.[] | select(.context == "shepherd")]')
-            [ "$(jq -r '.[0].state // ""' <<<"$checks")" != pending ] || exit 0
+            # The signer's last check, and everything newer: a pending in there is a review under way, even under another
+            # workflow's later check, or set by the job's token just before the App's own.
+            since=$(jq --arg by "$signer" '.[:((map(.creator.login == $by) | index(true)) // length) + 1]' <<<"$checks")
+            jq -e 'any(.state == "pending") | not' <<<"$since" >/dev/null || exit 0
             # The verdict is the last check this workflow signed on this head: anyone can post text that looks like a review.
-            now=$(jq -r --arg by "$signer" '[.[] | select(.creator.login == $by and .state != "pending")][0].description // ""' <<<"$checks")
+            now=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).description // ""' <<<"$since")
             case "$now" in "approved;"*) VERDICT=APPROVED ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
           fi
           case "$VERDICT" in
