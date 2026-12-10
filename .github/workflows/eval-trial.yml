@@ -1,0 +1,31 @@
+# A trial: shepherd's review eval with two builds of its guidance. It reviews frozen cases and posts nothing. Removed once the trial ends.
+name: eval-trial
+on:
+  workflow_dispatch:
+    inputs:
+      model: { type: string, required: true }
+      cases: { type: string, default: "" }
+permissions:
+  contents: read
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    environment: ai-review
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { build: [before, after], n: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: |
+          mkdir "$RUNNER_TEMP/ev" && tar xzf vendor/eval.tgz -C "$RUNNER_TEMP/ev" && cd "$RUNNER_TEMP/ev"
+          for c in ${CASES:-$(ls cases)}; do bun "$BUILD/dist/eval.js" run cases --case "$c" --label "$BUILD" --out runs; done
+        env:
+          BUILD: ${{ matrix.build }}
+          CASES: ${{ inputs.cases }}
+          SHEPHERD_MODEL: ${{ inputs.model }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "runs-${{ matrix.build }}-${{ matrix.n }}", path: "${{ runner.temp }}/ev/runs" }
