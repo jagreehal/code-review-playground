@@ -8,7 +8,7 @@ lenses:
     applies_to: ['**/*.rs']
     gate: escalate
 fixes:
-  mode: suggest
+  mode: push
 ci:
   aws_region: eu-west-1
 
@@ -19,6 +19,7 @@ review:
   # cannot rewrite the policy that gates it. Patterns are regexes matched
   # case-insensitively on word boundaries. Keep them single-quoted.
   version: 1
+  author_can_accept: true
 
   # Written by gate init.
   provider:

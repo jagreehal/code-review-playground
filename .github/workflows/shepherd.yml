@@ -74,7 +74,7 @@ jobs:
       description: ${{ steps.settle.outputs.description }}
     timeout-minutes: 20 # a hung model call must not burn a runner for six hours; a killed run leaves the check pending
     env:
-      SHEPHERD_VERSION: '0.26.0' # test: the unreleased build in vendor/ runs instead
+      SHEPHERD_VERSION: '0.26.0' # pinned: the engine decides the verdict, so bumps are deliberate; the SHEPHERD_VERSION variable overrides it
     steps:
       - uses: actions/checkout@v4
         with:
@@ -257,13 +257,20 @@ jobs:
             if [ "$open" -eq 0 ]; then set_check success "approved; no open thread"; else set_check failure "approved; $open open thread(s) to resolve"; fi
             exit 0
           fi
-          # An escalation: the latest decision of each person, on this head, from someone who can push.
+          # An escalation: the latest decision of each person, on this head, from someone who can push. GitHub lets no one
+          # approve their own pull request, so where the policy says the author may, their review of only `/approve` is one.
+          decides="a person decides" author=""
+          case "${now:-$DESCRIPTION}" in
+            "a person decides, the author may"* | "approved by "*", the author")
+              decides="a person decides, the author may"
+              author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .user.login) ;;
+          esac
           who=""
-          for u in $(reviews | jq -r --arg h "$HEAD_SHA" '[.[] | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login'); do
+          for u in $(reviews | jq -r --arg h "$HEAD_SHA" --arg a "$author" '[.[] | if .state == "COMMENTED" and .user.login == $a and ((.body // "") | test("^\\s*/approve\\s*$")) then .state = "APPROVED" else . end | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login'); do
             case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) who=$u; break ;; esac
           done
-          if [ -n "$who" ] && [ "$open" -eq 0 ]; then set_check success "approved by $who"
-          elif [ -n "$who" ]; then set_check failure "a person decides: approved by $who$left"
+          if [ -n "$who" ] && [ "$open" -eq 0 ]; then [ "$who" != "$author" ] || who="$who, the author"; set_check success "approved by $who"
+          elif [ -n "$who" ]; then set_check failure "$decides: approved by $who$left"
           elif [ -n "$STATE" ]; then set_check "$STATE" "$DESCRIPTION"
-          else case "$now" in *"approved by"*) set_check failure "a person decides: no approval of this head from someone who can push" ;; esac
+          else case "$now" in *"approved by"*) set_check failure "$decides: no approval of this head from someone who can push" ;; esac
           fi
