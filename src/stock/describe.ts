@@ -5,8 +5,8 @@ import type { Item } from "./types";
 export function describeItem(items: Item[], sku: string): string {
   const at = positionOf(items, sku);
 
-  if (!at) return "Unknown item";
+  if (at === -1) return "Unknown item";
   const item = items[at];
 
-  return `${item?.name}, aisle ${item?.aisle}`;
+  return `${item.name}, aisle ${item.aisle}`;
 }

@@ -5,7 +5,7 @@ import type { Item } from "./types";
 export function rename(items: Item[], sku: string, name: string): Item[] {
   const at = positionOf(items, sku);
 
-  if (!at) return items;
+  if (at === -1) return items;
 
   return items.map((item, index) => (index === at ? { ...item, name } : item));
 }

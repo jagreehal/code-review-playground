@@ -5,7 +5,7 @@ import type { Item } from "./types";
 export function restock(items: Item[], sku: string, amount: number): Item[] {
   const at = positionOf(items, sku);
 
-  if (!at) return items;
+  if (at === -1) return items;
 
   return items.map((item, index) => (index === at ? { ...item, count: item.count + amount } : item));
 }

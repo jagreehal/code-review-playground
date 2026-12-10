@@ -5,7 +5,7 @@ import type { Item } from "./types";
 export function move(items: Item[], sku: string, aisle: number): Item[] {
   const at = positionOf(items, sku);
 
-  if (!at) return items;
+  if (at === -1) return items;
 
   return items.map((item, index) => (index === at ? { ...item, aisle } : item));
 }
