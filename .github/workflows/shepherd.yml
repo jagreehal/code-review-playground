@@ -72,9 +72,11 @@ jobs:
       verdict: ${{ steps.settle.outputs.verdict }}
       state: ${{ steps.settle.outputs.state }}
       description: ${{ steps.settle.outputs.description }}
+      basis: ${{ steps.settle.outputs.basis }}
+      from: ${{ steps.settle.outputs.from }}
     timeout-minutes: 20 # a hung model call must not burn a runner for six hours; a killed run leaves the check pending
     env:
-      SHEPHERD_VERSION: '0.26.0' # pinned: the engine decides the verdict, so bumps are deliberate; the SHEPHERD_VERSION variable overrides it
+      SHEPHERD_VERSION: '0.29.0' # pinned: the engine decides the verdict, so bumps are deliberate; the SHEPHERD_VERSION variable overrides it
     steps:
       - uses: actions/checkout@v4
         with:
@@ -128,13 +130,15 @@ jobs:
         run: |
           f="$RUNNER_TEMP/settle.json"
           [ -f "$f" ] || exit 0
-          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "REFUSED", "ESCALATE", "ERROR", "SKIPPED")) and (.check.state | IN("success", "failure", "pending", "error"))' "$f" >/dev/null
+          jq -e '(.head | test("^[0-9a-f]{40}$")) and (.retire | all(test("^PRRT_[A-Za-z0-9_-]+$"))) and (.verdict | IN("APPROVED", "KEPT", "REFUSED", "ESCALATE", "ERROR", "SKIPPED")) and (.check.state | IN("success", "failure", "pending", "error")) and (.check.basis // "" | test("^([0-9a-f]{64})?$")) and (.from // "" | test("^([0-9a-f]{40})?$")) and (.verdict != "KEPT" or (.check.basis and .from))' "$f" >/dev/null
           {
             echo "head=$(jq -r .head "$f")"
             echo "retire=$(jq -r '.retire | join(" ")' "$f")"
             echo "verdict=$(jq -r .verdict "$f")"
             echo "state=$(jq -r .check.state "$f")"
             echo "description=$(jq -r '.check.description | explode | map(select(. >= 32)) | implode | .[0:139]' "$f")"
+            echo "basis=$(jq -r '.check.basis // ""' "$f")"
+            echo "from=$(jq -r '.from // ""' "$f")"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -207,6 +211,8 @@ jobs:
       VERDICT: ${{ needs.review.outputs.verdict }}
       STATE: ${{ needs.review.outputs.state }}
       DESCRIPTION: ${{ needs.review.outputs.description }}
+      BASIS: ${{ needs.review.outputs.basis }}
+      FROM: ${{ needs.review.outputs.from }}
     steps:
       # A GitHub App signs the check, so a branch rule can refuse one set by any other workflow.
       - id: app
@@ -223,8 +229,13 @@ jobs:
           # Without the App, the job's own token sets the check.
           signer="${SIGNER:-github-actions[bot]}"
           [ -n "$HEAD_SHA" ] || HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
-          set_check() { GH_TOKEN="${STATUS_TOKEN:-$GH_TOKEN}" gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" >/dev/null; }
+          # An approval's link ends in the fingerprint of what the review read: a later push with the same one keeps the approval.
+          link=""
+          [ -z "$BASIS" ] || link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID#reviewed=$BASIS"
+          set_check() { GH_TOKEN="${STATUS_TOKEN:-$GH_TOKEN}" gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f context=shepherd -f state="$1" -f description="${2:0:139}" ${link:+-f "target_url=$link"} >/dev/null; }
           reviews() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate | jq -s 'add // []'; }
+          # The first of these logins that can push.
+          pusher() { for u in $1; do case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) echo "$u"; break ;; esac; done; }
           for id in $RETIRE; do
             t=$(gh api graphql -f query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved comments(first:50){totalCount nodes{author{login __typename} body}}}}}' -f id="$id") || continue
             # Shepherd's alone, read whole: every comment from the Actions bot, carrying the review's run marker.
@@ -232,6 +243,12 @@ jobs:
               gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}' -f id="$id" >/dev/null || true
             fi
           done
+          if [ "$VERDICT" = KEPT ]; then
+            # Kept from an earlier head: only this signer's own approval there, of the same fingerprint, proves it.
+            signed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$FROM/statuses?per_page=100" --jq '[.[] | select(.context == "shepherd")]')
+            if jq -e --arg by "$signer" --arg end "#reviewed=$BASIS" 'map(select(.creator.login == $by))[0] | (.description // "" | startswith("approved;")) and (.target_url // "" | endswith($end))' <<<"$signed" >/dev/null; then VERDICT=APPROVED
+            else link=""; set_check error "the earlier approval could not be confirmed; comment /review to run it again"; exit 0; fi
+          fi
           now=""
           if [ -z "$VERDICT" ]; then
             # A person's review. One of shepherd's still running settles the head itself.
@@ -242,12 +259,21 @@ jobs:
             jq -e 'any(.state == "pending") | not' <<<"$since" >/dev/null || exit 0
             # The verdict is the last check this workflow signed on this head: anyone can post text that looks like a review.
             now=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).description // ""' <<<"$since")
-            case "$now" in "approved;"*) VERDICT=APPROVED ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
+            case "$now" in "approved;"*) VERDICT=APPROVED; link=$(jq -r --arg by "$signer" '.[-1] | select(.creator.login == $by).target_url // "" | select(test("#reviewed=[0-9a-f]{64}$"))' <<<"$since") ;; "approved by "* | "a person decides"*) VERDICT=ESCALATE ;; esac
           fi
           case "$VERDICT" in
             APPROVED | ESCALATE) ;;
             *) [ -n "$STATE" ] && set_check "$STATE" "$DESCRIPTION"; exit 0 ;;
           esac
+          # A `/fix` commit rests on a person's approval of a head that has it. One dismissed since takes that back.
+          if [ "$VERDICT" = APPROVED ] && [ -n "$now" ] && jq -e 'any(.state == "DISMISSED" and .user.type != "Bot")' <<<"$(reviews)" >/dev/null; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.sha)
+            heads=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$HEAD_SHA?per_page=100" --paginate | jq -sc '[.[].commits[]] | (map(.commit.message | test("(^|\\n)Shepherd: fix(\\n|$)")) | rindex(true)) as $fix | if $fix == null then empty else map(.sha)[$fix:] end')
+            if [ -n "$heads" ] && [ -z "$(pusher "$(reviews | jq -r --argjson heads "$heads" '.[] | select(.state == "APPROVED" and .user.type != "Bot" and (.commit_id | IN($heads[]))) | .user.login')")" ]; then
+              set_check failure "a person decides: the approval of shepherd's fix was dismissed; approve this head"
+              exit 0
+            fi
+          fi
           # Open threads, read after resolving: shepherd's, a person's, or one read in part. Other tools' threads are theirs.
           open=$(gh api graphql --paginate -f query='query($o:String!,$n:String!,$p:Int!,$endCursor:String){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved comments(first:50){totalCount nodes{author{login __typename}}}}}}}}' -f o="${GITHUB_REPOSITORY%/*}" -f n="${GITHUB_REPOSITORY#*/}" -F p="$PR" \
             | jq -s '[.[].data.repository.pullRequest.reviewThreads.nodes[] | select((.isResolved | not) and (.comments.totalCount > (.comments.nodes | length) or any(.comments.nodes[]; .author == null or .author.__typename != "Bot" or .author.login == "github-actions")))] | length')
@@ -261,15 +287,12 @@ jobs:
           # approve their own pull request, so where the policy says the author may, their review of only `/approve` is one.
           decides="a person decides" author=""
           case "${now:-$DESCRIPTION}" in
-            "a person decides, the author may"* | "approved by "*", the author")
+            "a person decides, the author may"* | "approved by "*", the author" | "approved by "*"; the author may")
               decides="a person decides, the author may"
               author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .user.login) ;;
           esac
-          who=""
-          for u in $(reviews | jq -r --arg h "$HEAD_SHA" --arg a "$author" '[.[] | if .state == "COMMENTED" and .user.login == $a and ((.body // "") | test("^\\s*/approve\\s*$")) then .state = "APPROVED" else . end | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login'); do
-            case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$u/permission" --jq .permission 2>/dev/null || true)" in admin | maintain | write) who=$u; break ;; esac
-          done
-          if [ -n "$who" ] && [ "$open" -eq 0 ]; then [ "$who" != "$author" ] || who="$who, the author"; set_check success "approved by $who"
+          who=$(pusher "$(reviews | jq -r --arg h "$HEAD_SHA" --arg a "$author" '[.[] | if .state == "COMMENTED" and .user.login == $a and ((.body // "") | test("^\\s*/approve\\s*$")) then .state = "APPROVED" else . end | select(.state != "COMMENTED" and .state != "PENDING" and .user.type != "Bot")] | group_by(.user.login) | map(last) | .[] | select(.state == "APPROVED" and .commit_id == $h) | .user.login')")
+          if [ -n "$who" ] && [ "$open" -eq 0 ]; then if [ "$who" = "$author" ]; then who="$who, the author"; elif [ -n "$author" ]; then who="$who; the author may"; fi; set_check success "approved by $who"
           elif [ -n "$who" ]; then set_check failure "$decides: approved by $who$left"
           elif [ -n "$STATE" ]; then set_check "$STATE" "$DESCRIPTION"
           else case "$now" in *"approved by"*) set_check failure "$decides: no approval of this head from someone who can push" ;; esac

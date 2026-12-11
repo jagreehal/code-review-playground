@@ -35,7 +35,7 @@ jobs:
     outputs:
       asked: ${{ steps.who.outputs.asked }}
     env:
-      SHEPHERD_VERSION: '0.26.0' # pinned, as in shepherd.yml
+      SHEPHERD_VERSION: '0.29.0' # pinned, as in shepherd.yml
       PR: ${{ github.event.issue.number }}
     steps:
       - id: who
@@ -151,7 +151,7 @@ jobs:
           import base64, json, os, re, subprocess, sys
           git = lambda *a: subprocess.check_output(("git",) + a)
           # What decides what runs, or what is reviewed. The fixer is refused the same files.
-          DENY = re.compile(r'''^\.(github|shepherd)/|(^|/)codeowners$|^\.gitmodules$|(^|/)\.(gitattributes|gitignore)$|(^|/)\.(husky|githooks|devcontainer|vscode|cargo|claude|agents|cursor)/|(^|/)\.(npmrc|yarnrc|yarnrc\.yml|pnpmfile\.cjs)$|(^|/)(package\.json|bunfig\.toml|go\.mod|cargo\.toml|build\.rs|pyproject\.toml|setup\.(py|cfg)|requirements[^/]*\.txt|gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|[^/]*\.lockb?|[^/]*[._-]lock\.(json|ya?ml|hcl|toml)|[^/]*\.lockfile|npm-shrinkwrap\.json|go\.sum|package\.resolved|(gnu)?makefile|\.?justfile|taskfile(\.dist)?\.ya?ml|\.pre-commit-config\.yaml|pnpm-workspace\.yaml|pipfile|deno\.jsonc?)$''', re.I)
+          DENY = re.compile(r'''^\.(github|shepherd|circleci|buildkite|gitlab|woodpecker|semaphore|teamcity)/|(^|/)(\.gitlab-ci|\.travis|\.drone|\.woodpecker|\.cirrus|\.?appveyor|azure-pipelines[^/]*|bitbucket-pipelines|cloudbuild|buildspec|codemagic)\.ya?ml$|(^|/)jenkinsfile[^/]*$|(^|/)codeowners$|^\.gitmodules$|(^|/)\.(gitattributes|gitignore)$|(^|/)\.(husky|githooks|devcontainer|vscode|cargo|claude|agents|cursor)/|(^|/)\.(npmrc|yarnrc|yarnrc\.yml|pnpmfile\.cjs)$|(^|/)(package\.json|bunfig\.toml|go\.mod|cargo\.toml|build\.rs|pyproject\.toml|setup\.(py|cfg)|requirements[^/]*\.txt|gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|[^/]*\.lockb?|[^/]*[._-]lock\.(json|ya?ml|hcl|toml)|[^/]*\.lockfile|npm-shrinkwrap\.json|go\.sum|package\.resolved|(gnu)?makefile|\.?justfile|taskfile(\.dist)?\.ya?ml|\.pre-commit-config\.yaml|pnpm-workspace\.yaml|pipfile|deno\.jsonc?)$''', re.I)
           raw = git("diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD").decode(errors="surrogateescape").split("\0")
           additions, deletions, bad = [], [], []
           for meta, path in zip(raw[0::2], raw[1::2]):
