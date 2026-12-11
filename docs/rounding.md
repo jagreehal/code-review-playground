@@ -7,3 +7,5 @@
 ## Rounding
 
 Numbers are returned as computed, with no rounding.
+
+Results can be negative.
