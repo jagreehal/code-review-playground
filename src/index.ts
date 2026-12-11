@@ -46,3 +46,8 @@ export function clamp(n: number, min: number, max: number): number {
 export function percentOf(part: number, whole: number): number {
   return (part / whole) * 100;
 }
+
+/** Returns true when `n` is an even whole number. */
+export function isEven(n: number): boolean {
+  return n % 2 === 0;
+}
